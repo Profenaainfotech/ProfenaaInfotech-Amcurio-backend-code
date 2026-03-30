@@ -14,8 +14,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.File;
-import java.io.FileInputStream;
+import java.io.*;
 
 @RestController
 @RequestMapping("/video")
@@ -42,25 +41,22 @@ public class VideoController {
             @PathVariable Long subModuleId,
             @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestHeader(value = "Range", required = false) String rangeHeader
-    ) throws Exception {
+    ) throws IOException {
 
         SubModule subModule = subModuleRepo.findById(subModuleId)
                 .orElseThrow(() -> new RuntimeException("SubModule not found"));
 
         Course course = subModule.getModule().getCourse();
-
-        // ✅ First video check
         boolean isFirstVideo = subModule.getOrderIndex() == 0;
 
         User user = null;
 
-        /* ================= AUTH CHECK ================= */
+        /* ================= AUTH ================= */
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
 
             String token = authHeader.substring(7);
 
             if (jwtService.isTokenValid(token)) {
-
                 String email = jwtService.extractEmail(token);
 
                 user = userRepo.findByEmail(email)
@@ -68,7 +64,7 @@ public class VideoController {
             }
         }
 
-        /* ================= ACCESS CONTROL ================= */
+        /* ================= ACCESS ================= */
         if (!isFirstVideo) {
 
             if (user == null) {
@@ -99,29 +95,51 @@ public class VideoController {
         /* ================= NO RANGE (FIRST LOAD) ================= */
         if (rangeHeader == null) {
 
-            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+            return ResponseEntity.ok()
                     .contentType(MediaType.valueOf("video/mp4"))
-                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
-                    .header(HttpHeaders.CONTENT_RANGE,
-                            "bytes 0-" + (fileLength - 1) + "/" + fileLength)
                     .contentLength(fileLength)
-                    .body(new InputStreamResource(new FileInputStream(file)));
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .body(new InputStreamResource(
+                            new BufferedInputStream(new FileInputStream(file))
+                    ));
         }
 
-        /* ================= RANGE STREAMING ================= */
+        /* ================= RANGE HANDLING ================= */
 
         String[] ranges = rangeHeader.replace("bytes=", "").split("-");
 
         long start = Long.parseLong(ranges[0]);
 
-        long end = ranges.length > 1 && !ranges[1].isEmpty()
+        long end = (ranges.length > 1 && !ranges[1].isEmpty())
                 ? Long.parseLong(ranges[1])
                 : fileLength - 1;
 
+        if (end >= fileLength) {
+            end = fileLength - 1;
+        }
+
         long contentLength = end - start + 1;
 
-        FileInputStream fis = new FileInputStream(file);
-        fis.skip(start);
+        RandomAccessFile raf = new RandomAccessFile(file, "r");
+        raf.seek(start);
+
+        InputStream inputStream = new BufferedInputStream(new InputStream() {
+
+            long bytesRead = 0;
+
+            @Override
+            public int read() throws IOException {
+                if (bytesRead >= contentLength) return -1;
+                bytesRead++;
+                return raf.read();
+            }
+
+            @Override
+            public void close() throws IOException {
+                raf.close();
+                super.close();
+            }
+        });
 
         return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
                 .contentType(MediaType.valueOf("video/mp4"))
@@ -129,6 +147,6 @@ public class VideoController {
                 .header(HttpHeaders.CONTENT_RANGE,
                         "bytes " + start + "-" + end + "/" + fileLength)
                 .contentLength(contentLength)
-                .body(new InputStreamResource(fis));
+                .body(new InputStreamResource(inputStream));
     }
 }
